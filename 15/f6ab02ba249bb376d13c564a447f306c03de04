@@ -1,0 +1,19 @@
+README.md
+  s_3add90f03be1f4::t_eb0dcced355d92 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "15f6ab02ba249bb376d13c564a447f306c03de04",
+  "prompts": {},
+  "sessions": {
+    "s_3add90f03be1f4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "78baa2c6-7c37-48f3-af0f-d017c6400672",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Morten Larsen <mortenl41@gmail.com>"
+    }
+  }
+}
