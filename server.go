@@ -96,24 +96,38 @@ func watchNamespaces() error {
 func syncNamespacePullSecrets(ctx context.Context, clientset kubernetes.Interface, creds *google.Credentials) error {
 	factory := informers.NewSharedInformerFactory(clientset, 0)
 	informer := factory.Core().V1().Namespaces().Informer()
-	_, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj interface{}) {
-			ns, ok := obj.(*corev1.Namespace)
-			if !ok {
-				return
-			}
-			if err := createPullSecret(clientset, ns, creds); err != nil {
-				log.Printf("creating pull secret: %v", err)
-			}
-		},
-	})
-	if err != nil {
+	if _, err := informer.AddEventHandler(namespacePullSecretHandler(clientset, creds)); err != nil {
 		return fmt.Errorf("adding namespace event handler: %v", err)
 	}
 	factory.Start(ctx.Done())
 	<-ctx.Done()
 	factory.Shutdown()
 	return nil
+}
+
+// namespacePullSecretHandler creates the image pull secret in each namespace the informer reports as new.
+// A namespace deleted and recreated under the same name while the watch was down comes back from the relist
+// as an update, so an update with a new UID counts as new too.
+func namespacePullSecretHandler(clientset kubernetes.Interface, creds *google.Credentials) cache.ResourceEventHandlerFuncs {
+	create := func(obj interface{}) {
+		ns, ok := obj.(*corev1.Namespace)
+		if !ok {
+			return
+		}
+		if err := createPullSecret(clientset, ns, creds); err != nil {
+			log.Printf("creating pull secret: %v", err)
+		}
+	}
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc: create,
+		UpdateFunc: func(oldObj, newObj interface{}) {
+			oldNs, oldOk := oldObj.(*corev1.Namespace)
+			newNs, newOk := newObj.(*corev1.Namespace)
+			if oldOk && newOk && oldNs.UID != newNs.UID {
+				create(newNs)
+			}
+		},
+	}
 }
 
 // createPullSecret creates an image registry pull secret to the provided namespace using the provided creds.

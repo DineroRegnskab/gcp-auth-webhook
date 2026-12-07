@@ -350,6 +350,34 @@ func TestSyncNamespacePullSecretsCoversNamespacesCreatedAfterTheWatchCloses(t *t
 	waitForPullSecret(t, clientset, "created-later")
 }
 
+func TestNamespacePullSecretHandlerCoversANamespaceRecreatedUnderTheSameName(t *testing.T) {
+	// A relist that finds a deleted and recreated namespace already in the informer's store reports it as an
+	// update rather than an add, so only its UID tells it apart.
+	t.Setenv("MOCK_GOOGLE_TOKEN", "true")
+	clientset := fake.NewClientset()
+	deleted := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "recreated", UID: "deleted"}}
+	recreated := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "recreated", UID: "recreated"}}
+
+	namespacePullSecretHandler(clientset, nil).OnUpdate(deleted, recreated)
+
+	if _, err := clientset.CoreV1().Secrets("recreated").Get(context.Background(), gcpAuth, metav1.GetOptions{}); err != nil {
+		t.Errorf("no %s secret in the recreated namespace: %v", gcpAuth, err)
+	}
+}
+
+func TestNamespacePullSecretHandlerIgnoresAnUpdateToTheSameNamespace(t *testing.T) {
+	t.Setenv("MOCK_GOOGLE_TOKEN", "true")
+	clientset := fake.NewClientset()
+	before := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "terminating", UID: "same"}}
+	after := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "terminating", UID: "same"}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceTerminating}}
+
+	namespacePullSecretHandler(clientset, nil).OnUpdate(before, after)
+
+	if _, err := clientset.CoreV1().Secrets("terminating").Get(context.Background(), gcpAuth, metav1.GetOptions{}); err == nil {
+		t.Errorf("a %s secret was created for an update to an existing namespace", gcpAuth)
+	}
+}
+
 func startNamespacePullSecretSync(t *testing.T, clientset kubernetes.Interface) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
