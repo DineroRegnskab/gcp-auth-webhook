@@ -1,0 +1,19 @@
+README.md
+  s_80520856ef7ca3::t_3028144858df5c 11
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "948c6e1fcd50bcd2b305900287de30ca58e2214f",
+  "prompts": {},
+  "sessions": {
+    "s_80520856ef7ca3": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "s_80520856ef7ca3",
+        "model": "unknown"
+      },
+      "human_author": "Morten Larsen <mortenl41@gmail.com>"
+    }
+  }
+}
