@@ -343,6 +343,9 @@ func TestSyncNamespacePullSecretsCoversNamespacesCreatedAfterTheWatchCloses(t *t
 
 	// The API server closes every watch after 1-2x --min-request-timeout, 30-60 minutes by default.
 	nextNamespaceWatch(t, watches).Stop()
+	// Create the namespace once the informer has reopened its watch, so the test does not rely on the fake
+	// tracker replaying what happened in between.
+	nextNamespaceWatch(t, watches)
 	if _, err := clientset.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "created-later"}}, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("creating namespace: %v", err)
 	}
