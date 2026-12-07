@@ -16,17 +16,23 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestSkipNamespace(t *testing.T) {
@@ -318,4 +324,92 @@ func TestServiceAccountHandler(t *testing.T) {
 			t.Errorf("patch should contain gcp-auth pull secret, got: %s", patchStr)
 		}
 	})
+}
+
+func TestSyncNamespacePullSecretsCoversExistingNamespaces(t *testing.T) {
+	t.Setenv("MOCK_GOOGLE_TOKEN", "true")
+	clientset := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "existing"}})
+
+	startNamespacePullSecretSync(t, clientset)
+
+	waitForPullSecret(t, clientset, "existing")
+}
+
+func TestSyncNamespacePullSecretsCoversNamespacesCreatedAfterTheWatchCloses(t *testing.T) {
+	t.Setenv("MOCK_GOOGLE_TOKEN", "true")
+	clientset := fake.NewClientset()
+	watches := recordNamespaceWatches(clientset)
+	startNamespacePullSecretSync(t, clientset)
+
+	// The API server closes every watch after 1-2x --min-request-timeout, 30-60 minutes by default.
+	nextNamespaceWatch(t, watches).Stop()
+	if _, err := clientset.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "created-later"}}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating namespace: %v", err)
+	}
+
+	waitForPullSecret(t, clientset, "created-later")
+}
+
+func startNamespacePullSecretSync(t *testing.T, clientset kubernetes.Interface) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := syncNamespacePullSecrets(ctx, clientset, nil); err != nil {
+			t.Errorf("syncNamespacePullSecrets: %v", err)
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("syncNamespacePullSecrets did not return after its context was cancelled")
+		}
+	})
+}
+
+// recordNamespaceWatches hands out the namespace watches the fake clientset opens, so a test can close one
+// the way the API server does.
+func recordNamespaceWatches(clientset *fake.Clientset) <-chan watch.Interface {
+	watches := make(chan watch.Interface, 10)
+	clientset.PrependWatchReactor("namespaces", func(action k8stesting.Action) (bool, watch.Interface, error) {
+		var opts metav1.ListOptions
+		if watchAction, ok := action.(k8stesting.WatchActionImpl); ok {
+			opts = watchAction.ListOptions
+		}
+		w, err := clientset.Tracker().Watch(action.GetResource(), action.GetNamespace(), opts)
+		if err == nil {
+			select {
+			case watches <- w:
+			default:
+			}
+		}
+		return true, w, err
+	})
+	return watches
+}
+
+func nextNamespaceWatch(t *testing.T, watches <-chan watch.Interface) watch.Interface {
+	t.Helper()
+	select {
+	case w := <-watches:
+		return w
+	case <-time.After(10 * time.Second):
+		t.Fatal("no namespace watch was opened")
+		return nil
+	}
+}
+
+func waitForPullSecret(t *testing.T, clientset kubernetes.Interface, namespace string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := clientset.CoreV1().Secrets(namespace).Get(context.Background(), gcpAuth, metav1.GetOptions{}); err == nil {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("no %s secret in namespace %q", gcpAuth, namespace)
 }
