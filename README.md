@@ -8,7 +8,7 @@ A server that includes:
 Setting the environment variable `MOCK_GOOGLE_TOKEN` to `true` will prevent using the google application credentials to fetch the token used for the image pull secret. Instead the token will be mocked.
 
 ## Deployment
-Use the image `gcr.io/k8s-minikube/gcp-auth-webhook` as the image for a Deployment in your Kubernetes manifest and add that to a MutatingWebhookConfiguration. See [minikube](https://github.com/kubernetes/minikube/blob/master/deploy/addons/gcp-auth/gcp-auth-webhook.yaml.tmpl) for details.
+This fork publishes `docker.io/dinerodk/gcp-auth-webhook`, tagged with the `VERSION` in the Makefile. Unlike the upstream image `gcr.io/k8s-minikube/gcp-auth-webhook`, it keeps creating the image pull secret in new namespaces after the API server closes the namespace watch, which it does after 1-2x its `--min-request-timeout`, 30-60 minutes by default. Use it as the image for a Deployment in your Kubernetes manifest and add that to a MutatingWebhookConfiguration. See [minikube](https://github.com/kubernetes/minikube/blob/master/deploy/addons/gcp-auth/gcp-auth-webhook.yaml.tmpl) for details.
 
 ## Running Locally
 The easiest way to run the server locally is:

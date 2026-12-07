@@ -36,9 +36,10 @@ import (
 	"golang.org/x/oauth2/google"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
-	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 )
 
 const gcpAuth = "gcp-auth"
@@ -86,23 +87,51 @@ func watchNamespaces() error {
 		return fmt.Errorf("finding default credentials: %v", err)
 	}
 
-	watcher, err := clientset.CoreV1().Namespaces().Watch(context.TODO(), metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("creating namespace watcher: %v", err)
+	return syncNamespacePullSecrets(ctx, clientset, creds)
+}
+
+// syncNamespacePullSecrets creates the image pull secret in every namespace that exists or is created
+// while ctx is alive. It uses an informer rather than a single watch because the API server closes every
+// watch after a while, and the informer reopens it, relisting if it has missed events in between.
+func syncNamespacePullSecrets(ctx context.Context, clientset kubernetes.Interface, creds *google.Credentials) error {
+	factory := informers.NewSharedInformerFactory(clientset, 0)
+	informer := factory.Core().V1().Namespaces().Informer()
+	if _, err := informer.AddEventHandler(namespacePullSecretHandler(clientset, creds)); err != nil {
+		return fmt.Errorf("adding namespace event handler: %v", err)
 	}
-	for e := range watcher.ResultChan() {
-		ns := e.Object.(*corev1.Namespace)
-		if e.Type == watch.Added {
-			if err := createPullSecret(clientset, ns, creds); err != nil {
-				log.Printf("creating pull secret: %v", err)
-			}
-		}
-	}
+	factory.Start(ctx.Done())
+	<-ctx.Done()
+	factory.Shutdown()
 	return nil
 }
 
+// namespacePullSecretHandler creates the image pull secret in each namespace the informer reports as new.
+// A namespace deleted and recreated under the same name while the watch was down comes back from the relist
+// as an update, so an update with a new UID counts as new too.
+func namespacePullSecretHandler(clientset kubernetes.Interface, creds *google.Credentials) cache.ResourceEventHandlerFuncs {
+	create := func(obj interface{}) {
+		ns, ok := obj.(*corev1.Namespace)
+		if !ok {
+			return
+		}
+		if err := createPullSecret(clientset, ns, creds); err != nil {
+			log.Printf("creating pull secret: %v", err)
+		}
+	}
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc: create,
+		UpdateFunc: func(oldObj, newObj interface{}) {
+			oldNs, oldOk := oldObj.(*corev1.Namespace)
+			newNs, newOk := newObj.(*corev1.Namespace)
+			if oldOk && newOk && oldNs.UID != newNs.UID {
+				create(newNs)
+			}
+		},
+	}
+}
+
 // createPullSecret creates an image registry pull secret to the provided namespace using the provided creds.
-func createPullSecret(clientset *kubernetes.Clientset, ns *corev1.Namespace, creds *google.Credentials) error {
+func createPullSecret(clientset kubernetes.Interface, ns *corev1.Namespace, creds *google.Credentials) error {
 	if skipNamespace(ns.Name) {
 		return nil
 	}
